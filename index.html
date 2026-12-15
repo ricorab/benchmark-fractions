@@ -119,6 +119,12 @@
   .result { background: #d4edda; border: 2px solid #28a745; border-radius: 10px; padding: 14px 16px; text-align: center; font-size: 1.15rem; margin-top: 12px; line-height: 1.6; }
   .result.missed { background: #fff8e6; border-color: #f0ad4e; }
   .result .rt { font-size: 1.35rem; font-weight: bold; margin-bottom: 4px; }
+  button.walkbtn { background: white; color: #0066cc; border: 2px solid #0066cc; font-size: 1rem; padding: 8px 18px; min-height: 40px; }
+  button.walkbtn:hover { background: #f2f8ff; }
+  .walk-row { margin-top: 14px; text-align: center; }
+  .loop span.quick { background: #6f42c1; color: white; font-weight: bold; }
+  .forced-note { margin: 10px auto 0; max-width: 560px; background: #fff; border: 2px solid #f0ad4e; border-radius: 10px; padding: 10px 14px; font-size: 1.1rem; text-align: center; color: #333; }
+  .forced-note b { color: #a35a00; }
   .summary { background: white; border: 2px solid #ddd; border-radius: 10px; padding: 18px 16px; text-align: center; margin-top: 12px; }
   .summary .s-big { font-size: 1.8rem; font-weight: bold; margin: 6px 0; }
   .summary .s-line { font-size: 1.15rem; margin: 6px 0; }
@@ -154,7 +160,7 @@
     <div class="levels">
       <button class="level" data-level="1" onclick="startSession(1)"><span class="ln">Level 1</span><small>denominators 2 to 10</small></button>
       <button class="level" data-level="2" onclick="startSession(2)"><span class="ln">Level 2</span><small>denominators 2 to 16</small></button>
-      <button class="level" data-level="3" onclick="startSession(3)"><span class="ln">Level 3</span><small>denominators 2 to 20</small></button>
+      <button class="level" data-level="3" onclick="startSession(3)"><span class="ln">Level 3</span><small>denominators up to 20<br>Answer right away, or walk through the steps</small></button>
     </div>
   </div>
 </section>
@@ -324,7 +330,7 @@ function orderSession(chosen, rng) {
 function newSession(level, rng) {
   const problems = makeSession(level, rng);
   return {
-    level, problems, i: 0, phase: "half",       // half -> compare -> final -> result -> (next) ... -> summary
+    level, problems, i: 0, phase: level === 3 ? "quick" : "half",   // (Level 3: quick ->) half -> compare -> final -> result -> (next) ... -> summary
     hintsLeft: MAX_HINTS, hintsUsed: 0,
     results: [],                                 // per finished problem: { n, d, correct, hints }
     streak: 0, bestStreak: 0,
@@ -332,7 +338,9 @@ function newSession(level, rng) {
     halfWrong: [], compareWrong: [], finalWrong: [],
     halfValue: null, comparePick: null,
     hints: [],                                   // hints shown on this problem: { kind, step, html }
-    problemHints: 0
+    problemHints: 0,
+    quickMiss: false,                            // Level 3: the quick answer was wrong, so the question is missed
+    quickPick: null, mode: null                  // mode: "quick" (answered right away), "forced" (wrong quick answer), "walk" (chose walkthrough)
   };
 }
 const clone = s => JSON.parse(JSON.stringify(s));
@@ -361,6 +369,7 @@ function finalFeedback(n, d, pick) {
 /* ---------- hints ---------- */
 function strategyHint(s) {
   const { n, d } = cur(s);
+  if (s.phase === "quick") return "Use the strategy in your head: find <b>half of " + d + "</b>, then compare the numerator <b>" + n + "</b> with that half. Or tap <b>Walk me through it</b>.";
   if (s.phase === "half") {
     if (d % 2 === 0) return "Half means two equal parts. Think: <b>what number plus itself makes " + d + "?</b>";
     return "<b>" + d + "</b> is odd, so half of it is not a whole number. Think: <b>what number plus itself makes " + d + "?</b> It will end in .5, halfway between two whole numbers.";
@@ -389,7 +398,7 @@ function reduce(S, a) {
   const s = clone(S);
   const { n, d } = cur(s) || {};
   if (a.t === "hint") {
-    if (!["half", "compare", "final"].includes(s.phase)) return { ok: false, kind: "phase" };
+    if (!["quick", "half", "compare", "final"].includes(s.phase)) return { ok: false, kind: "phase" };
     if (s.hintsLeft <= 0) return { ok: false, kind: "nohints", msg: "No hints left for this session. You can do it!" };
     if (a.val === "bar") {
       if (s.hints.some(h => h.kind === "bar")) return { ok: false, kind: "shown", msg: "The fraction bar is already showing." };
@@ -401,6 +410,19 @@ function reduce(S, a) {
     s.hintsLeft--; s.hintsUsed++; s.problemHints++;
     return { ok: true, state: s };
   }
+  if (a.t === "quick" && s.phase === "quick") {
+    if (!WORDS[a.val]) return { ok: false, kind: "bad" };
+    s.quickPick = a.val;
+    if (a.val === compareToHalf(n, d)) {          // quick answer right: correct, no walkthrough
+      s.results.push({ n, d, correct: true, hints: s.problemHints, mode: "quick" });
+      s.streak++; s.bestStreak = Math.max(s.bestStreak, s.streak);
+      s.mode = "quick"; s.phase = "result";
+      return { ok: true, state: s, correct: true, kind: "quickright" };
+    }
+    s.quickMiss = true; s.mode = "forced"; s.phase = "half";   // wrong: counts as missed, then the full walkthrough
+    return { ok: true, state: s, kind: "quickwrong" };
+  }
+  if (a.t === "walk" && s.phase === "quick") { s.mode = "walk"; s.phase = "half"; return { ok: true, state: s }; }
   if (a.t === "half" && s.phase === "half") {
     const r = checkHalf(a.val, d);
     if (!r.correct) { if (r.count) { s.halfTries++; s.halfWrong.push(String(a.val).trim().slice(0, 12)); } return { ok: false, kind: r.kind, count: r.count, msg: r.msg, state: s }; }
@@ -416,8 +438,8 @@ function reduce(S, a) {
   if (a.t === "final" && s.phase === "final") {
     if (!WORDS[a.val]) return { ok: false, kind: "bad" };
     if (a.val !== compareToHalf(n, d)) { s.finalTries++; s.finalWrong.push(a.val); return { ok: false, kind: "wrong", count: true, msg: finalFeedback(n, d, a.val), state: s }; }
-    const correct = s.finalTries === 0;       // score: final answer right on the first try
-    s.results.push({ n, d, correct, hints: s.problemHints });
+    const correct = s.finalTries === 0 && !s.quickMiss;   // score: final answer right on the first try (and no wrong quick answer)
+    s.results.push({ n, d, correct, hints: s.problemHints, mode: s.mode });
     s.streak = correct ? s.streak + 1 : 0;
     s.bestStreak = Math.max(s.bestStreak, s.streak);
     s.finalPick = a.val; s.phase = "result";
@@ -425,7 +447,8 @@ function reduce(S, a) {
   }
   if (a.t === "next" && s.phase === "result") {
     if (s.i + 1 >= s.problems.length) { s.phase = "summary"; return { ok: true, state: s }; }
-    s.i++; s.phase = "half";
+    s.i++; s.phase = s.level === 3 ? "quick" : "half";
+    s.quickMiss = false; s.quickPick = null; s.mode = null;
     s.halfTries = 0; s.compareTries = 0; s.finalTries = 0;
     s.halfWrong = []; s.compareWrong = []; s.finalWrong = [];
     s.halfValue = null; s.comparePick = null; s.finalPick = null;
@@ -483,6 +506,7 @@ function act(t, val) {
     render(); return;
   }
   S = r.state; ui = freshUI();
+  if (r.kind === "quickwrong") ui.forced = true;
   render();
 }
 function submitHalf() { const el = $("ans"); if (el) act("half", el.value); }
@@ -490,10 +514,17 @@ function pickCompare(v) { act("compare", v); }
 function pickFinal(v) { act("final", v); }
 function nextProblem() { act("next"); }
 function useHint(kind) { act("hint", kind); }
+function pickQuick(v) { act("quick", v); }
+function walkMe() { act("walk"); }
 
 /* ---------- pieces ---------- */
 const CHIPS = ["Half of the denominator", "Compare the numerator", "Compare to ½"];
 function chipIndex() { return { half: 0, compare: 1, final: 2, result: 3 }[S.phase]; }
+function chipsHTML() {
+  if (S.phase === "quick" || (S.phase === "result" && S.mode === "quick")) return '<span class="quick" id="quickChip">⚡ Quick answer</span>';
+  const ci = chipIndex();
+  return CHIPS.map((t, i) => '<span class="' + (i < ci ? "past" : i === ci ? "on" : "") + '">' + t + "</span>").join("<i>›</i>");
+}
 function bigFraction(n, d, hl) {
   const num = hl === "num" ? '<span class="hl-num">' + n + "</span>" : n;
   const den = hl === "den" ? '<span class="hl-den" id="hlDen">' + d + "</span>" : d;
@@ -526,7 +557,15 @@ function choiceButtons(kind, wrongs, rightPick) {
 function panelHTML() {
   const p = L.cur(S), n = p.n, d = p.d;
   let h = "";
+  if (S.mode === "forced" && ["half", "compare", "final"].includes(S.phase)) h += '<div class="forced-note" id="forcedNote"><b>Not quite.</b> Let\'s check it step by step.</div>';
   switch (S.phase) {
+    case "quick": {
+      h += '<div class="step-box"><div class="ask">Is ' + frac(n, d) + " less than, equal to, or greater than " + HALF + "?</div>" +
+        '<div class="choices" id="quickChoices">' + ["less", "equal", "greater"].map(r => '<button class="choice" data-rel="' + r + '" onclick="pickQuick(\'' + r + '\')">' + ({ less: "Less than", equal: "Equal to", greater: "Greater than" })[r] + " " + HALF + "</button>").join("") + "</div>" +
+        '<div class="walk-row"><button class="walkbtn" id="walkBtn" onclick="walkMe()">🧭 Walk me through it</button></div>' +
+        '<div class="sub">Answer right away, or choose “Walk me through it” to go step by step.</div></div>';
+      break;
+    }
     case "half": {
       const tries = S.halfWrong.length ? '<div class="tries">' + S.halfWrong.map(t => '<span class="try">✗ ' + esc(t) + "</span>").join("") + "</div>" : "";
       h += '<div class="step-box"><div class="ask">Look at the denominator <b>' + d + "</b>. What is half of this denominator?</div>" +
@@ -548,9 +587,10 @@ function panelHTML() {
     case "result": {
       const r = S.results[S.results.length - 1];
       const last = S.i + 1 >= S.problems.length;
-      h += '<div class="step-box" style="padding:10px"><div class="ask" style="margin:0">So is ' + frac(n, d) + " less than, equal to, or greater than " + HALF + "?</div>" +
+      if (S.mode !== "quick") h += '<div class="step-box" style="padding:10px"><div class="ask" style="margin:0">So is ' + frac(n, d) + " less than, equal to, or greater than " + HALF + "?</div>" +
         choiceButtons("final", S.finalWrong, S.finalPick) + "</div>";
-      h += '<div class="result' + (r.correct ? "" : " missed") + '" id="result"><div class="rt">' + (r.correct ? "✅ Correct!" : "👍 You got there! This one counts as missed because the first answer was not right.") + "</div>" +
+      const missMsg = S.mode === "forced" ? "👍 You worked it out! This one counts as missed because the quick answer was not right." : "👍 You got there! This one counts as missed because the first answer was not right.";
+      h += '<div class="result' + (r.correct ? "" : " missed") + '" id="result"><div class="rt">' + (r.correct ? (S.mode === "quick" ? "🎉 Correct! ✅" : "✅ Correct!") : missMsg) + "</div>" +
         "<div>" + L.strategySentence(n, d) + "</div></div>" +
         '<div class="controls"><button class="big" id="nextBtn" onclick="nextProblem()">' + (last ? "See my results ▶" : "Next question ▶") + "</button></div>";
       break;
@@ -578,7 +618,7 @@ function summaryHTML() {
 function render() {
   const sum = S.phase === "summary";
   const done = S.results.length;
-  $("ptitle").innerHTML = "Benchmark Fractions" + '<span class="lvl">' + L.LEVELS[S.level].label + " · denominators 2 to " + L.LEVELS[S.level].max + "</span>";
+  $("ptitle").innerHTML = "Benchmark Fractions" + '<span class="lvl">' + L.LEVELS[S.level].label + " · denominators 2 to " + L.LEVELS[S.level].max + (S.level === 3 ? " · quick answer" : "") + "</span>";
   $("stats").innerHTML = "Hints left: <b id=\"hintsLeft\">" + S.hintsLeft + "</b>";
   $("qLabel").innerHTML = sum ? "All " + L.SESSION_LEN + " done" : "Question <b>" + (S.i + 1) + "</b> of " + L.SESSION_LEN;
   $("streakLabel").innerHTML = "🔥 Streak: <b id=\"streakNum\">" + S.streak + "</b>";
@@ -595,13 +635,12 @@ function render() {
     return;
   }
   $("loop").classList.remove("hidden"); $("qcard").classList.remove("hidden");
-  const ci = chipIndex();
-  $("loop").innerHTML = CHIPS.map((t, i) => '<span class="' + (i < ci ? "past" : i === ci ? "on" : "") + '">' + t + "</span>").join("<i>›</i>");
+  $("loop").innerHTML = chipsHTML();
   $("qcard").innerHTML = qcardHTML();
   $("panel").innerHTML = panelHTML();
   $("hintArea").innerHTML = S.hints.length ? '<div class="hints" id="hints">' + hintsHTML() + "</div>" : "";
 
-  const active = ["half", "compare", "final"].includes(S.phase);
+  const active = ["quick", "half", "compare", "final"].includes(S.phase);
   $("hintBtns").classList.toggle("hidden", !active);
   const none = S.hintsLeft <= 0;
   const barShown = S.hints.some(x => x.kind === "bar");
@@ -616,6 +655,7 @@ function render() {
 
 window.showStart = showStart; window.startSession = startSession; window.submitHalf = submitHalf;
 window.pickCompare = pickCompare; window.pickFinal = pickFinal; window.nextProblem = nextProblem; window.useHint = useHint;
+window.pickQuick = pickQuick; window.walkMe = walkMe;
 window.BFState = () => S;
 window.BFSetState = s => { S = s; ui = freshUI(); render(); };
 })();
